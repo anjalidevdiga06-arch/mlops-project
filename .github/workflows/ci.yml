@@ -1,4 +1,4 @@
-name: Python CI
+name: Python CI and Docker Validation
 
 on:
   push:
@@ -11,10 +11,13 @@ permissions:
 
 jobs:
   tests:
+    name: Python tests and whitespace checks
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -30,3 +33,31 @@ jobs:
 
       - name: Run automated tests
         run: python -m pytest -q
+
+      - name: Check whitespace errors
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CURRENT_SHA: ${{ github.sha }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git diff --check "$PR_BASE_SHA...$CURRENT_SHA"
+          elif [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            git diff --check "$BEFORE_SHA" "$CURRENT_SHA"
+          else
+            git diff-tree --check --root -r "$CURRENT_SHA"
+          fi
+
+  docker:
+    name: Docker image and Compose validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate Docker Compose configuration
+        run: docker compose config --quiet
+
+      - name: Build Docker image
+        run: docker build --pull --tag internalign-ai:ci .

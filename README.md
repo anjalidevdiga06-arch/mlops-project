@@ -1,10 +1,13 @@
 # InternAlign AI — MLOps Edition
 
+[![Python CI and Docker Validation](https://github.com/anjalidevdiga06-arch/mlops-project/actions/workflows/ci.yml/badge.svg)](https://github.com/anjalidevdiga06-arch/mlops-project/actions/workflows/ci.yml)
+
 This repository is a separately versioned, MLOps-integrated copy of the
 InternAlign AI mini project. The original project repository is not used as
 the development target. The Streamlit interface and application modules are
 preserved; MLOps additions focus only on environment/configuration
-reproducibility, version provenance, and automated CI testing.
+reproducibility, version provenance, automated CI testing, and container
+build validation.
 
 ## What the application does
 
@@ -46,6 +49,11 @@ training data. Its probability is not a real hiring probability.
      offline test suite on pushes and pull requests to `main`.
    - Tests use local data and mocked provider responses; they do not need API
      credentials, Supabase, or external services.
+4. **Dashboard visibility**
+   - The `MLOps & Model Monitoring` page shows repository/model provenance,
+     dependency and workflow configuration, and runs the existing local
+     holdout evaluation on demand. It does not claim production monitoring,
+     experiment tracking, deployment, or artifact registry capabilities.
 
 ## Architecture
 
@@ -109,6 +117,14 @@ For Streamlit Cloud, configure `SUPABASE_URL`, `SUPABASE_KEY`, and `APP_URL`
 in the app's Settings → Secrets. Add `ADZUNA_APP_ID` and `ADZUNA_APP_KEY`
 only if you want to enable Adzuna.
 
+Use the Supabase project's publishable/anon key for `SUPABASE_KEY`; never use
+the `service_role` key. In Supabase Authentication settings, enable the Email
+provider and set the allowed site/redirect URLs to include `APP_URL` so
+confirmation and password-recovery links return to the app. Keep Row Level
+Security enabled on the existing `profiles` table and retain policies that
+restrict profile reads and writes to `auth.uid() = user_id`. This app does not
+create or alter Supabase tables or RLS policies.
+
 ## Launch the application
 
 From the repository root:
@@ -117,10 +133,68 @@ From the repository root:
 python -m streamlit run main.py
 ```
 
-The full app requires a configured Supabase project for authentication and
-application data. The interview-question generator uses an Ollama service;
+Configure a Supabase project to enable authentication and cloud profile
+storage. Without Supabase credentials, the Login/Register screen remains
+available with authentication submissions disabled; choose Continue as Guest
+to use the other pages. Guest profile edits last for the current session.
+The interview-question generator uses an Ollama service;
 install/run Ollama locally or set `OLLAMA_HOST` to a reachable hosted Ollama
 service. These are runtime integrations, not CI test dependencies.
+
+## Docker Deployment
+
+The Docker image is named `internalign-ai` and runs the existing Streamlit
+launcher `main.py`, which loads `app/main.py`. It exposes Streamlit on
+container port `8501`. The image installs the pinned runtime dependencies from
+`requirements.txt` and the small `libgomp1` runtime library needed by the
+scikit-learn wheel. It includes the existing model metadata and
+`data/ml_training_data.csv`; the current Logistic Regression model is trained
+and cached by the application as before.
+
+Build the image:
+
+```powershell
+docker build -t internalign-ai .
+```
+
+Run the container:
+
+```powershell
+docker run --rm -p 8501:8501 internalign-ai
+```
+
+Open [http://localhost:8501](http://localhost:8501). The image includes a
+health check against Streamlit's `/_stcore/health` endpoint.
+
+Docker Compose:
+
+```powershell
+docker compose up --build
+```
+
+Stop:
+
+```powershell
+docker compose down
+```
+
+To enable Supabase authentication or optional integrations, provide
+`SUPABASE_URL`, `SUPABASE_KEY`, `APP_URL`, `ADZUNA_APP_ID`, `ADZUNA_APP_KEY`,
+and/or `OLLAMA_HOST` through the host environment before starting the
+container. Compose forwards these variables; a local, untracked `.env` file
+can also be used for Compose interpolation. Keep real values out of source
+control and do not put them in the image. `.dockerignore` excludes `.env` and
+Streamlit secrets, and the container runs as a non-root user. Without
+Supabase settings, guest mode remains available. Environment variables are
+visible to users with access to the Docker daemon, so use an appropriately
+protected host and avoid sharing its Docker access.
+
+Containerizing the pinned dependencies, application code, and required model
+inputs makes the runtime more consistent across machines. The image does not
+include credentials, a persistent volume, or external services. Supabase,
+Adzuna, and Ollama still need to be configured and reachable when used; local
+session state is not persisted after a container is removed. Docker must be
+installed and running to build or launch this image.
 
 ## Run automated tests
 
@@ -137,10 +211,18 @@ python scripts/adzuna_api_smoke.py
 
 ## GitHub Actions
 
-The workflow in `.github/workflows/ci.yml` runs for pushes and pull requests
-targeting `main`. It selects the Python version from `.python-version`, installs
-`requirements-dev.txt`, and runs `python -m pytest -q`. A failed test causes
-the workflow check to fail; no credentials or external API calls are needed.
+The single workflow in `.github/workflows/ci.yml` runs on pushes to `main` and
+pull requests targeting `main`, using GitHub-hosted Ubuntu runners. Its Python
+job selects the version from `.python-version`, installs
+`requirements-dev.txt`, runs `python -m pytest -q`, and checks changed commits
+with `git diff --check`. A separate Docker job validates the Compose file with
+`docker compose config --quiet` and builds `internalign-ai:ci`.
+
+The workflow does not publish an image or deploy the application. Neither job
+requires GitHub Secrets: tests use local data/mocks, and the Docker build
+excludes `.env` and Streamlit secrets through `.dockerignore`. Failures in
+tests, whitespace checks, Compose validation, or image building fail the
+corresponding job.
 
 ## Versioning
 
