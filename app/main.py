@@ -16,13 +16,19 @@ import io
 import random
 import json
 import time
+import platform
+from pathlib import Path
 import ollama
-from supabase import create_client
+from supabase import SupabaseException, create_client
 from dotenv import load_dotenv
 from datetime import datetime
 from xml.sax.saxutils import escape
 from modules.career_digital_twin import build_career_twin
-from modules.configuration import get_config_value
+from modules.configuration import get_config_value, get_streamlit_secrets
+from modules.authentication import (
+    authentication_error_message,
+    clear_authenticated_session,
+)
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet
@@ -39,7 +45,13 @@ from modules.recommendation_engine import (
     calculate_match
 )
 
-from modules.ml_model import predict_suitability
+from modules.ml_model import (
+    MODEL_METADATA,
+    MODEL_VERSION,
+    get_training_data_sha256,
+    predict_suitability,
+    train_model,
+)
 from modules.internship_sources import (
     DOMAIN_OPTIONS,
     GREENHOUSE_BOARDS,
@@ -53,8 +65,11 @@ from modules.internship_sources import (
     fetch_adzuna_internships,
     fetch_jobicy_internships,
     hide_unavailable_columns,
+    is_listing_value_available,
 )
 load_dotenv()
+STREAMLIT_SECRETS = get_streamlit_secrets()
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 # =========================================================
 # PAGE CONFIGURATION
 # =========================================================
@@ -69,26 +84,25 @@ st.set_page_config(
 # SUPABASE CONNECTION
 # =========================================================
 
-if "supabase_client" not in st.session_state:
+supabase_url = get_config_value("SUPABASE_URL", secrets=STREAMLIT_SECRETS)
+supabase_key = get_config_value("SUPABASE_KEY", secrets=STREAMLIT_SECRETS)
+SUPABASE_CONFIGURED = bool(supabase_url and supabase_key)
+SUPABASE_CONFIGURATION_ERROR = False
 
-    supabase_url = get_config_value("SUPABASE_URL", secrets=st.secrets)
-    supabase_key = get_config_value("SUPABASE_KEY", secrets=st.secrets)
-
-    if not supabase_url or not supabase_key:
-        raise RuntimeError(
-            "Configure SUPABASE_URL and SUPABASE_KEY as environment "
-            "variables, in a local .env file, or in Streamlit secrets."
+if SUPABASE_CONFIGURED and "supabase_client" not in st.session_state:
+    try:
+        st.session_state.supabase_client = create_client(
+            supabase_url,
+            supabase_key
         )
-
-    st.session_state.supabase_client = create_client(
-        supabase_url,
-        supabase_key
-    )
+    except (SupabaseException, ValueError):
+        SUPABASE_CONFIGURED = False
+        SUPABASE_CONFIGURATION_ERROR = True
 
 EMAIL_REDIRECT_URL = get_config_value(
     "APP_URL",
     default="http://localhost:8501",
-    secrets=st.secrets,
+    secrets=STREAMLIT_SECRETS,
 )
 
 
@@ -111,7 +125,7 @@ recovery_type = st.query_params.get("type")
 
 # Verify the recovery link
 
-if recovery_token_hash and recovery_type == "recovery":
+if SUPABASE_CONFIGURED and recovery_token_hash and recovery_type == "recovery":
 
     try:
 
@@ -140,7 +154,7 @@ if recovery_token_hash and recovery_type == "recovery":
 # SET NEW PASSWORD PAGE
 # =========================================================
 
-if st.session_state.password_recovery_active:
+if SUPABASE_CONFIGURED and st.session_state.password_recovery_active:
 
     st.title("🔐 InternAlign AI")
     st.subheader("Set Your New Password")
@@ -191,17 +205,16 @@ if st.session_state.password_recovery_active:
                     }
                 )
 
-                # End the recovery session
                 try:
                     st.session_state.supabase_client.auth.sign_out()
                 except Exception:
-                    pass
+                    st.session_state.authentication_notice = (
+                        "Your password was updated, but Supabase could not "
+                        "confirm sign-out. The local session was cleared."
+                    )
 
+                clear_authenticated_session(st.session_state)
                 st.session_state.password_recovery_active = False
-                st.session_state.authenticated = False
-                st.session_state.profile_loaded = False
-                st.session_state.user_id = None
-                st.session_state.user_email = None
 
                 st.success(
                     "Password updated successfully! "
@@ -211,8 +224,7 @@ if st.session_state.password_recovery_active:
                 st.rerun()
 
             except Exception as e:
-
-                st.error(f"Unable to update password: {e}")
+                st.error(authentication_error_message(e, "Password update"))
 
     st.stop()
 
@@ -233,7 +245,7 @@ if st.session_state.password_recovery_error:
 signup_token_hash = st.query_params.get("token_hash")
 signup_confirmation_type = st.query_params.get("type")
 
-if signup_confirmation_type == "signup":
+if SUPABASE_CONFIGURED and signup_confirmation_type == "signup":
     if signup_token_hash:
         try:
             response = st.session_state.supabase_client.auth.verify_otp(
@@ -259,7 +271,9 @@ if signup_confirmation_type == "signup":
                 )
 
         except Exception as error:
-            st.session_state.email_confirmation_error = str(error)
+            st.session_state.email_confirmation_error = (
+                authentication_error_message(error, "Email verification")
+            )
         finally:
             st.query_params.clear()
     else:
@@ -276,6 +290,21 @@ if signup_confirmation_type == "signup":
 if "authenticated" not in st.session_state:
     st.session_state.authenticated = False
 
+if "guest_mode" not in st.session_state:
+    st.session_state.guest_mode = False
+
+if not SUPABASE_CONFIGURED:
+    if (
+        st.session_state.authenticated
+        or "supabase_client" in st.session_state
+    ):
+        clear_authenticated_session(st.session_state)
+    else:
+        st.session_state.authenticated = False
+        st.session_state.profile_loaded = False
+        st.session_state.user_id = None
+        st.session_state.user_email = None
+
 if "pending_confirmation_email" not in st.session_state:
     st.session_state.pending_confirmation_email = None
 
@@ -285,10 +314,32 @@ if "pending_confirmation_expires_at" not in st.session_state:
 SIGNUP_OTP_TTL_SECONDS = 120
 
 
-if not st.session_state.authenticated:
+if not st.session_state.authenticated and not st.session_state.guest_mode:
 
     st.title("🎯 InternAlign AI")
     st.subheader("Welcome! Please Login or Register")
+
+    if not SUPABASE_CONFIGURED:
+        if SUPABASE_CONFIGURATION_ERROR:
+            st.error(
+                "Supabase settings are present but invalid. Check the "
+                "SUPABASE_URL format and your project configuration. "
+                "Credentials are not displayed."
+            )
+        else:
+            st.warning(
+                "Authentication requires configuration. Set SUPABASE_URL and "
+                "SUPABASE_KEY in environment variables, a local .env file, or "
+                "Streamlit secrets. Login, registration, and password recovery "
+                "are disabled until Supabase is configured."
+            )
+
+    authentication_notice = st.session_state.pop(
+        "authentication_notice",
+        None,
+    )
+    if authentication_notice:
+        st.warning(authentication_notice)
 
     login_tab, register_tab = st.tabs(
         ["Login", "Register"]
@@ -329,7 +380,8 @@ if not st.session_state.authenticated:
 
             login_button = st.form_submit_button(
                 "Login",
-                use_container_width=True
+                use_container_width=True,
+                disabled=not SUPABASE_CONFIGURED,
             )
 
         if login_button:
@@ -374,23 +426,7 @@ if not st.session_state.authenticated:
                         st.rerun()
 
             except Exception as e:
-
-                error_message = str(e)
-                normalized_error = error_message.casefold()
-                if "email not confirmed" in normalized_error:
-                    st.error(
-                        "Please verify your email using the confirmation "
-                        "link before logging in."
-                    )
-                elif "invalid login credentials" in normalized_error:
-                    st.error(
-                        "Email or password was rejected. If you recently "
-                        "reset your password, clear any saved password and "
-                        "type the new one manually. If it still fails, "
-                        "request a fresh reset link and choose a new password."
-                    )
-                else:
-                    st.error(f"Login failed: {error_message}")
+                st.error(authentication_error_message(e, "Login"))
 
 
         # =================================================
@@ -410,7 +446,8 @@ if not st.session_state.authenticated:
 
             reset_button = st.form_submit_button(
                 "Send Password Reset Link",
-                use_container_width=True
+                use_container_width=True,
+                disabled=not SUPABASE_CONFIGURED,
             )
 
         if reset_button:
@@ -434,10 +471,7 @@ if not st.session_state.authenticated:
                     )
 
                 except Exception as e:
-
-                    st.error(
-                        f"Password reset failed: {e}"
-                    )
+                    st.error(authentication_error_message(e, "Password reset"))
 
 
         # =================================================
@@ -457,7 +491,8 @@ if not st.session_state.authenticated:
 
             resend_button = st.form_submit_button(
                 "Resend Confirmation Email",
-                use_container_width=True
+                use_container_width=True,
+                disabled=not SUPABASE_CONFIGURED,
             )
 
         if resend_button:
@@ -496,9 +531,8 @@ if not st.session_state.authenticated:
                     )
 
                 except Exception as e:
-
                     st.error(
-                        f"Unable to resend email: {e}"
+                        authentication_error_message(e, "Confirmation email")
                     )
 
 
@@ -526,7 +560,8 @@ if not st.session_state.authenticated:
 
             register_button = st.form_submit_button(
                 "Create Account",
-                use_container_width=True
+                use_container_width=True,
+                disabled=not SUPABASE_CONFIGURED,
             )
 
         if register_button:
@@ -616,8 +651,7 @@ if not st.session_state.authenticated:
                         )
 
                 except Exception as e:
-
-                    st.error(f"Registration failed: {e}")
+                    st.error(authentication_error_message(e, "Registration"))
 
         pending_confirmation_email = (
             st.session_state.pending_confirmation_email
@@ -673,6 +707,7 @@ if not st.session_state.authenticated:
                 verify_code_button = st.form_submit_button(
                     "Verify Email",
                     use_container_width=True,
+                    disabled=not SUPABASE_CONFIGURED,
                 )
 
             if verify_code_button:
@@ -720,8 +755,18 @@ if not st.session_state.authenticated:
 
                     except Exception as error:
                         st.error(
-                            f"Code verification failed: {error}"
+                            authentication_error_message(
+                                error,
+                                "Code verification",
+                            )
                         )
+
+    if st.button(
+        "Continue as Guest",
+        use_container_width=True,
+    ):
+        st.session_state.guest_mode = True
+        st.rerun()
 
     st.stop()
 
@@ -1301,10 +1346,10 @@ if "resume_skills" not in st.session_state:
 # 4. DYNAMIC INTERNSHIP DATABASE
 # =========================================================
 
-@st.cache_data(ttl=4 * 24 * 60 * 60)
+@st.cache_data(ttl=60 * 60)
 def load_internships(max_listing_age_days=MAX_LISTING_AGE_DAYS):
-    app_id = get_config_value("ADZUNA_APP_ID", secrets=st.secrets)
-    app_key = get_config_value("ADZUNA_APP_KEY", secrets=st.secrets)
+    app_id = get_config_value("ADZUNA_APP_ID", secrets=STREAMLIT_SECRETS)
+    app_key = get_config_value("ADZUNA_APP_KEY", secrets=STREAMLIT_SECRETS)
     live_records = []
     source_errors = []
 
@@ -1337,16 +1382,24 @@ def load_internships(max_listing_age_days=MAX_LISTING_AGE_DAYS):
     return (
         combine_internship_sources(live_records),
         source_errors,
+        len(live_records),
     )
 
 
 
 
-internships, internship_source_errors = load_internships(
+internships, internship_source_errors, internship_fetched_count = load_internships(
     MAX_LISTING_AGE_DAYS
 )
+internship_unique_count = len(internships)
+internship_duplicate_count = max(
+    0,
+    internship_fetched_count - internship_unique_count,
+)
 internships = filter_recent_internships(internships)
+internship_recent_count = len(internships)
 internships = filter_internships_by_core_fields(internships)
+internship_eligible_count = len(internships)
 
 
 def internship_table_view(data):
@@ -1358,51 +1411,6 @@ def internship_table_view(data):
 
 
 source_counts = internships["Source"].value_counts()
-if source_counts.empty:
-    st.caption(
-        "No recent listings currently meet the required stipend, skills/domain, "
-        "location, work-mode, and application-link fields."
-    )
-else:
-    st.caption(
-        "Current internship sources: "
-        + " | ".join(
-            f"{source}: {count}"
-            for source, count in source_counts.items()
-        )
-    )
-st.caption(
-    f"Showing listings posted within the last {MAX_LISTING_AGE_DAYS} days. "
-    "Only listings with a numeric source-stated stipend amount, "
-    "skills/domain, location, "
-    "and application link are shown. Stipend is displayed as the source reports it. "
-    "Unstated work mode is labeled Any; "
-    "columns with no available data are hidden. "
-    "Application deadlines are shown when provided; otherwise, verify "
-    "availability on the application page."
-)
-employer_boards = [
-    f"{company} (Greenhouse)"
-    for company, _ in GREENHOUSE_BOARDS
-] + [
-    f"{company} (Lever)"
-    for company, _ in LEVER_SITES
-]
-st.caption("Direct employer boards checked: " + ", ".join(employer_boards))
-st.caption("Adzuna searches India; Jobicy now includes APAC remote internships.")
-st.markdown(
-    "Browse additional India internship listings on "
-    "[Internshala](https://internshala.com/internships/). Its site terms "
-    "restrict copying or retransmitting listing content, so listings are "
-    "not imported without permission."
-)
-if internship_source_errors:
-    st.warning(
-        "Some live internship sources could not be loaded "
-        f"({', '.join(internship_source_errors)}). "
-        "Available listings from other sources are still shown."
-    )
-
 
 # Convert DataFrame rows into the format
 # expected by the recommendation engine
@@ -1908,7 +1916,8 @@ pages = [
     "Project Matching",
     "Learning Roadmap",
     "Interview Preparation",
-    "Analytics"
+    "Analytics",
+    "MLOps & Model Monitoring",
 ]
 
 page = st.sidebar.radio(
@@ -1921,29 +1930,44 @@ page = st.sidebar.radio(
 st.sidebar.markdown("---")
 
 # LOGGED-IN USER
-st.sidebar.write(
-    f"👤 {st.session_state.user_email}"
-)
+if SUPABASE_CONFIGURED and st.session_state.authenticated:
+    st.sidebar.write(f"👤 {st.session_state.user_email}")
 
-# LOGOUT BUTTON
-if st.sidebar.button(
-    "🚪 Logout",
-    use_container_width=True
-):
+    if st.sidebar.button(
+        "🚪 Logout",
+        use_container_width=True
+    ):
+        try:
+            st.session_state.supabase_client.auth.sign_out()
+        except Exception:
+            st.session_state.authentication_notice = (
+                "Supabase could not confirm sign-out. The local session "
+                "and user data were cleared."
+            )
 
-    st.session_state.supabase_client.auth.sign_out()
+        clear_authenticated_session(st.session_state)
 
-    st.session_state.authenticated = False
-    st.session_state.profile_loaded = False
-    st.session_state.user_id = None
-    st.session_state.user_email = None
+        st.rerun()
+else:
+    st.sidebar.write("👤 Guest session")
 
-    st.session_state.student_profile = {}
-    st.session_state.applications = []
-    st.session_state.resume_text = ""
-    st.session_state.resume_skills = []
-
-    st.rerun()
+    if st.session_state.guest_mode:
+        if st.sidebar.button(
+            "🔐 Login / Register",
+            use_container_width=True,
+        ):
+            st.session_state.guest_mode = False
+            st.rerun()
+    elif not SUPABASE_CONFIGURED:
+        st.sidebar.caption(
+            "Authentication requires Supabase configuration."
+        )
+        if st.sidebar.button(
+            "🔐 Login / Register",
+            use_container_width=True,
+        ):
+            st.session_state.guest_mode = False
+            st.rerun()
 
 st.sidebar.markdown("---")
 
@@ -1962,7 +1986,11 @@ if "profile_loaded" not in st.session_state:
     st.session_state.profile_loaded = False
 
 
-if not st.session_state.profile_loaded:
+if (
+    SUPABASE_CONFIGURED
+    and st.session_state.authenticated
+    and not st.session_state.profile_loaded
+):
 
     try:
 
@@ -2290,7 +2318,6 @@ elif page == "My Profile":
                 try:
 
                     profile_data = {
-                        "user_id": st.session_state.user_id,
                         "name": name.strip(),
                         "email": email.strip(),
                         "phone": phone.strip(),
@@ -2306,16 +2333,24 @@ elif page == "My Profile":
                         "interests": interests
                     }
 
-                    st.session_state.supabase_client.table(
-                        "profiles"
-                    ).upsert(
-                        profile_data,
-                        on_conflict="user_id"
-                    ).execute()
+                    if SUPABASE_CONFIGURED and st.session_state.authenticated:
+                        profile_data["user_id"] = st.session_state.user_id
+                        st.session_state.supabase_client.table(
+                            "profiles"
+                        ).upsert(
+                            profile_data,
+                            on_conflict="user_id"
+                        ).execute()
 
                     st.session_state.student_profile = profile_data
 
-                    st.success("Profile saved successfully!")
+                    if SUPABASE_CONFIGURED and st.session_state.authenticated:
+                        st.success("Profile saved successfully!")
+                    else:
+                        st.info(
+                            "Profile saved for this session. Log in to save "
+                            "it to your account."
+                        )
 
                 except Exception as e:
 
@@ -2394,51 +2429,68 @@ elif page == "Resume Analyzer":
 
 elif page == "Find Internships":
 
-    st.title("🔍 Advanced Internship Search")
-
-    st.write("Find internships based on your preferences.")
+    st.title("🔍 Find Internships")
+    st.button(
+        "Refresh listings",
+        key="refresh_internship_listings",
+        on_click=load_internships.clear,
+    )
 
     search = st.text_input(
-        "Search Company or Internship Role",
-        placeholder="Example: Python Developer"
+        "Search internships",
+        placeholder="Role, company or location",
     )
 
     col1, col2 = st.columns(2)
 
     with col1:
-
         selected_domain = st.selectbox(
             "Choose Domain",
-            ["All"] + sorted(
-                internships["Domain"].dropna().unique().tolist()
-            )
+            ["All"]
+            + sorted(
+                {
+                    str(domain)
+                    for domain in internships["Domain"].dropna()
+                    if is_listing_value_available(domain)
+                    and str(domain).casefold() != "other"
+                }
+            ),
         )
 
     with col2:
-
         selected_mode = st.selectbox(
             "Choose Work Mode",
-            ["All", "Remote", "Hybrid", "On-site", "Any"]
+            ["All", "Remote", "Hybrid", "On-site", "Not specified"],
         )
 
     min_stipend = st.number_input(
-        "Minimum disclosed monthly stipend (₹)",
+        "Minimum monthly stipend (₹)",
         min_value=0,
         value=0,
-        step=1000
+        step=1000,
     )
 
     filtered = internships.copy()
 
     if search:
-
         filtered = filtered[
-            filtered["Company"].str.contains(
-                search, case=False, na=False
+            filtered["Company"].astype("string").str.contains(
+                search,
+                case=False,
+                na=False,
+                regex=False,
             )
-            |
-            filtered["Role"].str.contains(
-                search, case=False, na=False
+            | filtered["Role"].astype("string").str.contains(
+                search,
+                case=False,
+                na=False,
+                regex=False,
+            )
+            | filtered["Location"].astype("string").str.contains(
+                search,
+                case=False,
+                na=False,
+                regex=False,
             )
         ]
 
@@ -2459,22 +2511,96 @@ elif page == "Find Internships":
         )
         filtered = filtered[monthly_stipend >= min_stipend]
 
-    st.markdown("---")
-    st.subheader("Matching Internships")
-
-    st.metric("Internships Found", len(filtered))
+    st.caption(f"{len(filtered)} internship opportunities")
 
     if not filtered.empty:
+        for _, listing in filtered.iterrows():
+            apply_url = str(listing["Apply URL"]).strip()
+            with st.container(border=True):
+                header_columns = st.columns([5, 1.5])
+                with header_columns[0]:
+                    st.caption("Company")
+                    st.markdown(f"**{escape(str(listing['Company']))}**")
+                    st.markdown(f"#### {escape(str(listing['Role']))}")
+                with header_columns[1]:
+                    st.link_button(
+                        "Apply Now",
+                        apply_url,
+                        width="stretch",
+                    )
 
-        st.dataframe(
-            internship_table_view(filtered),
-            use_container_width=True,
-            hide_index=True
-        )
+                details = []
+                for label, column in (
+                    ("Required skills", "Skills"),
+                    ("Domain", "Domain"),
+                    ("Location", "Location"),
+                    ("Work mode", "Work Mode"),
+                ):
+                    value = listing.get(column)
+                    if not is_listing_value_available(value):
+                        continue
+                    if column == "Domain" and str(value).casefold() == "other":
+                        continue
+                    details.append((label, str(value).strip()))
 
+                stipend = listing.get("Stipend")
+                details.append(
+                    (
+                        "Stipend",
+                        str(stipend).strip()
+                        if is_listing_value_available(stipend)
+                        else "Not disclosed",
+                    )
+                )
+
+                for start in range(0, len(details), 3):
+                    detail_columns = st.columns(3)
+                    for column_index, (label, value) in enumerate(
+                        details[start:start + 3]
+                    ):
+                        with detail_columns[column_index]:
+                            st.caption(label)
+                            st.write(value)
     else:
+        if internships.empty:
+            message = (
+                "We couldn't load current internships right now. Please try "
+                "again later."
+                if internship_source_errors
+                else "No current internship opportunities are available. "
+                "Please check back soon."
+            )
+        else:
+            message = (
+                "No internships match these filters. Try broadening your search."
+            )
+        st.info(message)
 
-        st.warning("No matching internships found.")
+    with st.expander("Listing diagnostics"):
+        diagnostics_columns = st.columns(3)
+        with diagnostics_columns[0]:
+            st.metric("Fetched listings", internship_fetched_count)
+        with diagnostics_columns[1]:
+            st.metric("Duplicates removed", internship_duplicate_count)
+        with diagnostics_columns[2]:
+            st.metric("Within 30 days", internship_recent_count)
+
+        diagnostics_columns = st.columns(3)
+        with diagnostics_columns[0]:
+            st.metric("Passed required checks", internship_eligible_count)
+        with diagnostics_columns[1]:
+            st.metric(
+                "Filtered by selections",
+                internship_eligible_count - len(filtered),
+            )
+        with diagnostics_columns[2]:
+            st.metric("Displayed cards", len(filtered))
+
+        if internship_source_errors:
+            st.caption(
+                f"{len(internship_source_errors)} source request(s) failed; "
+                "results from other sources are retained."
+            )
 
 
 # =========================================================
@@ -3922,3 +4048,185 @@ elif page == "Analytics":
             "No applications available for analytics yet. "
             "Add internship applications to view statistics."
         )
+
+elif page == "MLOps & Model Monitoring":
+
+    st.title("MLOps & Model Monitoring")
+    st.caption(
+        "Project provenance and on-demand local model evaluation. "
+        "This page does not represent live production monitoring."
+    )
+
+    st.subheader("Project and model provenance")
+
+    try:
+        project_version = (PROJECT_ROOT / "VERSION").read_text(
+            encoding="utf-8"
+        ).strip()
+        if not project_version:
+            project_version = "Unavailable"
+            st.warning("The project VERSION file is empty.")
+    except OSError as error:
+        project_version = "Unavailable"
+        st.error(f"Unable to read the project version: {error}")
+
+    provenance_columns = st.columns(3)
+    with provenance_columns[0]:
+        st.metric("Project version", project_version)
+    with provenance_columns[1]:
+        st.metric("Model version", MODEL_VERSION)
+    with provenance_columns[2]:
+        st.metric(
+            "Recommendation algorithm",
+            MODEL_METADATA.get("algorithm", "Not configured"),
+        )
+
+    st.markdown("**Training dataset fingerprint (SHA-256)**")
+    try:
+        dataset_fingerprint = get_training_data_sha256()
+        st.code(dataset_fingerprint, language="text")
+    except OSError as error:
+        dataset_fingerprint = None
+        st.error(f"Unable to fingerprint the training dataset: {error}")
+
+    test_size = MODEL_METADATA.get("test_size")
+    if (
+        isinstance(test_size, (int, float))
+        and not isinstance(test_size, bool)
+        and 0 < test_size < 1
+    ):
+        st.metric(
+            "Train / test split",
+            f"{(1 - test_size) * 100:.0f}% / {test_size * 100:.0f}%",
+        )
+    else:
+        st.caption("Train/test split: Not configured.")
+
+    random_seed = MODEL_METADATA.get("random_state")
+    if random_seed is not None:
+        st.metric(
+            "Random seed",
+            str(random_seed),
+        )
+    else:
+        st.caption("Random seed: Not configured.")
+
+    st.subheader("Environment and CI configuration")
+
+    python_version_path = PROJECT_ROOT / ".python-version"
+    try:
+        python_target = python_version_path.read_text(
+            encoding="utf-8"
+        ).strip()
+    except OSError:
+        python_target = ""
+
+    requirements_path = PROJECT_ROOT / "requirements.txt"
+    try:
+        runtime_requirements = [
+            line.strip()
+            for line in requirements_path.read_text(
+                encoding="utf-8"
+            ).splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+    except OSError:
+        runtime_requirements = []
+
+    pinned_count = sum(
+        "==" in requirement for requirement in runtime_requirements
+    )
+    workflow_path = PROJECT_ROOT / ".github" / "workflows" / "ci.yml"
+
+    environment_columns = st.columns(4)
+    with environment_columns[0]:
+        st.metric("Python target", python_target or "Not configured")
+    with environment_columns[1]:
+        st.metric("Running Python", platform.python_version())
+    with environment_columns[2]:
+        st.metric(
+            "Pinned runtime dependencies",
+            f"{pinned_count} / {len(runtime_requirements)}",
+        )
+    with environment_columns[3]:
+        st.metric(
+            "GitHub Actions",
+            "Workflow configured"
+            if workflow_path.is_file()
+            else "Not configured",
+        )
+
+    test_requirements_path = PROJECT_ROOT / "requirements-dev.txt"
+    st.caption(
+        "Test dependencies: "
+        + (
+            "requirements-dev.txt present"
+            if test_requirements_path.is_file()
+            else "not configured"
+        )
+    )
+    st.caption(
+        "Dependency pin count covers direct requirements; transitive "
+        "dependencies are not locked."
+    )
+    st.caption(
+        "Supabase configuration: "
+        + ("Configured" if SUPABASE_CONFIGURED else "Not configured")
+        + ". This reports configuration/client initialization only; "
+        "it does not verify a live connection. Secret values are never shown."
+    )
+
+    if workflow_path.is_file():
+        st.link_button(
+            "View GitHub Actions workflow",
+            "https://github.com/anjalidevdiga06-arch/"
+            "mlops-project/actions/workflows/ci.yml",
+        )
+
+    st.subheader("Local model evaluation")
+    st.caption(
+        "The existing Logistic Regression holdout evaluation runs locally "
+        "when requested. Metrics are not sent to an experiment tracker."
+    )
+
+    if st.button(
+        "Run local model evaluation",
+        key="run_mlops_model_evaluation",
+        width="stretch",
+    ):
+        st.session_state.pop("mlops_evaluation", None)
+        try:
+            train_model.cache_clear()
+            _, accuracy, report = train_model()
+            st.session_state["mlops_evaluation"] = {
+                "accuracy": accuracy,
+                "report": report,
+                "model_version": MODEL_VERSION,
+                "training_data_sha256": get_training_data_sha256(),
+            }
+        except (OSError, ValueError) as error:
+            st.error(f"Model evaluation failed: {error}")
+
+    evaluation = st.session_state.get("mlops_evaluation")
+    if evaluation is None:
+        st.info("Run the evaluation to display actual holdout metrics.")
+    elif (
+        evaluation["model_version"] != MODEL_VERSION
+        or evaluation["training_data_sha256"] != dataset_fingerprint
+    ):
+        st.warning(
+            "The model version or training data changed after this "
+            "evaluation. Run it again to refresh the metrics."
+        )
+    else:
+        st.metric(
+            "Holdout accuracy",
+            f"{evaluation['accuracy'] * 100:.2f}%",
+        )
+        st.markdown("**Classification report**")
+        st.code(evaluation["report"], language="text")
+
+    st.subheader("Operational scope")
+    st.caption("Production model monitoring: Not implemented.")
+    st.caption("Experiment tracking and model artifact registry: Not implemented.")
+    st.caption("This page reports local evaluation and repository metadata only.")

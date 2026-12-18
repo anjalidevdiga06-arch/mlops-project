@@ -1,3 +1,6 @@
+from streamlit.errors import StreamlitSecretNotFoundError
+
+import modules.configuration as configuration
 from modules.configuration import get_config_value
 
 
@@ -11,6 +14,42 @@ def test_environment_variables_override_streamlit_secrets(monkeypatch):
     )
 
     assert value == "from-env"
+
+
+def test_missing_streamlit_secrets_are_treated_as_empty(monkeypatch):
+    class MissingSecrets:
+        @property
+        def secrets(self):
+            return self
+
+        def get(self, key, default=None):
+            raise StreamlitSecretNotFoundError("No secrets configured.")
+
+    monkeypatch.setattr(configuration, "st", MissingSecrets())
+
+    assert get_config_value(
+        "INTERNALIGN_MISSING_VALUE",
+        default="fallback",
+        secrets=configuration.get_streamlit_secrets(),
+    ) == "fallback"
+
+
+def test_environment_variables_are_used_without_streamlit_secrets(monkeypatch):
+    class MissingSecrets:
+        @property
+        def secrets(self):
+            return self
+
+        def get(self, key, default=None):
+            raise StreamlitSecretNotFoundError("No secrets configured.")
+
+    monkeypatch.setattr(configuration, "st", MissingSecrets())
+    monkeypatch.setenv("INTERNALIGN_CONFIG_VALUE", "from-env")
+
+    assert get_config_value(
+        "INTERNALIGN_CONFIG_VALUE",
+        secrets=configuration.get_streamlit_secrets(),
+    ) == "from-env"
 
 
 def test_streamlit_secrets_and_default_are_supported():

@@ -1,5 +1,6 @@
 import html
 import re
+from urllib.parse import parse_qsl, urlparse
 
 import pandas as pd
 import requests
@@ -167,7 +168,7 @@ _AMOUNT_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _STIPEND_MENTION_PATTERN = re.compile(
-    r"\bstipend\b[^.\n]{0,100}",
+    r"\bstipend\b[^.;\n]{0,100}",
     re.IGNORECASE,
 )
 DEGREE_PATTERNS = (
@@ -405,6 +406,46 @@ def _extract_stipend(job, description, default_currency=None):
             return "Not disclosed", None
         context_start = max(0, match.start() - 30)
         stipend_text = description[context_start:match.end()]
+        amount_match = _AMOUNT_PATTERN.search(stipend_text)
+        if amount_match is None:
+            if re.search(r"\bunpaid\b|\bno stipend\b", stipend_text, re.I):
+                return "Unpaid", None
+            return "Not disclosed", None
+
+        amount_context = stipend_text[
+            max(0, amount_match.start() - 12):amount_match.end() + 20
+        ]
+        has_currency_or_period = bool(
+            re.search(
+                r"₹|\b(?:INR|Rs\.?|USD|EUR|GBP)\b|"
+                r"\b(?:per|/)\s*(?:month|week|day|hour)\b|"
+                r"\bmonthly\b",
+                amount_context,
+                re.IGNORECASE,
+            )
+        )
+        explicitly_labelled_amount = bool(
+            re.search(
+                r"\bstipend\s*(?::|is|of|amount(?:ing)?\s+to)?\s*"
+                r"(?:₹|INR|Rs\.?|USD|EUR|GBP)?\s*\d",
+                stipend_text,
+                re.IGNORECASE,
+            )
+        )
+        amount_precedes_stipend = bool(
+            re.search(
+                r"\d[\d,]*(?:\.\d+)?\s*(?:k|lakh|lac)?\s*"
+                r"(?:₹|INR|Rs\.?|USD|EUR|GBP)?\s*stipend\b",
+                stipend_text,
+                re.IGNORECASE,
+            )
+        )
+        if not (
+            has_currency_or_period
+            or explicitly_labelled_amount
+            or amount_precedes_stipend
+        ):
+            return "Not disclosed", None
 
     currency_match = re.search(
         r"₹|INR|Rs\.?|USD|EUR|GBP",
@@ -536,15 +577,15 @@ def _make_record(
             else "Not provided by source"
         )
     return {
-        "Company": company or "Not specified",
-        "Role": title or "Internship",
+        "Company": company or "",
+        "Role": title or "",
         "Skills": skills,
         "Skills Basis": skills_basis,
         "Domain": domain,
         "Work Mode": (
             work_mode
             if work_mode in ("Remote", "Hybrid", "On-site")
-            else "Any"
+            else "Not specified"
         ),
         "Stipend": stipend,
         "Monthly Stipend (INR)": monthly_stipend,
@@ -560,7 +601,7 @@ def _make_record(
         ),
         "Location": location or "Not specified",
         "Apply URL": apply_url or "",
-        "Posted Date": posted_date or "",
+        "Posted Date": _format_posted_date(posted_date),
         "Application Deadline": application_deadline or "Not provided",
         "Source": source,
     }
@@ -575,7 +616,11 @@ def adzuna_job_to_record(job):
         return None
 
     company = job.get("company") or {}
+    if isinstance(company, dict):
+        company = company.get("display_name", "")
     location = job.get("location") or {}
+    if isinstance(location, dict):
+        location = location.get("display_name", "")
     category = job.get("category") or {}
     if isinstance(category, dict):
         job = {**job, "category": category}
@@ -584,16 +629,14 @@ def adzuna_job_to_record(job):
         job,
         title,
         description,
-        company.get("display_name"),
-        location.get("display_name"),
+        company,
+        location,
         job.get("redirect_url"),
         job.get("created"),
         "Adzuna",
         _classify_job_work_mode(
             job,
-            " ".join(
-                (combined_text, str(location.get("display_name", "")))
-            ),
+            " ".join((combined_text, str(location))),
         ),
         default_currency="INR",
     )
@@ -641,21 +684,31 @@ def fetch_adzuna_internships(
 
 def jobicy_job_to_record(job):
     job_types = job.get("jobType") or []
+    if isinstance(job_types, str):
+        job_types = [job_types]
     if not any("intern" in str(job_type).casefold() for job_type in job_types):
         return None
 
     title = job.get("jobTitle", "")
     description = job.get("jobDescription") or job.get("jobExcerpt", "")
+    location = job.get("jobGeo", "")
+    work_mode = _classify_job_work_mode(
+        job,
+        " ".join(
+            [title, description, location]
+            + [str(job_type) for job_type in job_types]
+        ),
+    )
     return _make_record(
         job,
         title,
         description,
         job.get("companyName"),
-        job.get("jobGeo"),
+        location,
         job.get("url"),
         job.get("pubDate"),
         "Jobicy",
-        "Remote",
+        work_mode,
         experience_level="Internship",
     )
 
@@ -694,18 +747,26 @@ def _is_india_or_global_remote(location, country="", description=""):
         return True
 
     remote_terms = ("worldwide", "global", "anywhere", "apac")
-    return (
+    is_global_remote = (
         "remote" in location_text
         and any(term in location_text for term in remote_terms)
     ) or (
         "remote" in location_text
         and "india" in _clean_text(description).casefold()
     )
+    if is_global_remote:
+        return True
+    return location_text.strip() in ("", "unknown", "not specified", "n/a")
 
 
 def greenhouse_job_to_record(job, company_name, board_token):
     title = job.get("title", "")
-    location = (job.get("location") or {}).get("name", "")
+    location_value = job.get("location") or {}
+    location = (
+        location_value.get("name", "")
+        if isinstance(location_value, dict)
+        else str(location_value)
+    )
     description = job.get("content", "")
     if not _is_internship_title(title) or not _is_india_or_global_remote(
         location,
@@ -720,7 +781,7 @@ def greenhouse_job_to_record(job, company_name, board_token):
         job.get("company_name") or company_name,
         location,
         job.get("absolute_url"),
-        job.get("first_published"),
+        job.get("first_published") or job.get("updated_at"),
         f"Greenhouse ({company_name})",
         _classify_job_work_mode(
             job,
@@ -765,6 +826,8 @@ def fetch_greenhouse_internships(
 def lever_job_to_record(job, company_name):
     title = job.get("text", "")
     categories = job.get("categories") or {}
+    if not isinstance(categories, dict):
+        categories = {}
     location = categories.get("location", "")
     locations = categories.get("allLocations") or []
     if locations and not location:
@@ -779,12 +842,7 @@ def lever_job_to_record(job, company_name):
     ):
         return None
 
-    created_at = job.get("createdAt")
-    posted_date = (
-        pd.to_datetime(created_at, unit="ms", utc=True).isoformat()
-        if created_at is not None
-        else ""
-    )
+    created_at = job.get("createdAt") or job.get("created_at")
     workplace_type = job.get("workplaceType", "")
     return _make_record(
         job,
@@ -793,7 +851,7 @@ def lever_job_to_record(job, company_name):
         company_name,
         location,
         job.get("hostedUrl") or job.get("applyUrl"),
-        posted_date,
+        created_at,
         f"Lever ({company_name})",
         _classify_job_work_mode(
             job,
@@ -843,7 +901,14 @@ def fetch_jobicy_internships(request_get=requests.get):
             timeout=20,
         )
         response.raise_for_status()
-        jobs = response.json().get("jobs", [])
+        payload = response.json()
+        jobs = (
+            payload.get("jobs", [])
+            if isinstance(payload, dict)
+            else payload
+            if isinstance(payload, list)
+            else []
+        )
         records = []
         for job in jobs:
             record = jobicy_job_to_record(job)
@@ -862,6 +927,11 @@ def combine_internship_sources(live_records):
         return live_data.reset_index(drop=True)
 
     def listing_key(row):
+        apply_url = row.get("Apply URL", "")
+        url_key = _canonical_application_url_key(apply_url)
+        if url_key is not None:
+            return url_key
+
         values = []
         for column in ("Role", "Company", "Location"):
             value = row.get(column, "")
@@ -900,12 +970,26 @@ _UNAVAILABLE_VALUES = {
     "-",
     "—",
 }
+_TRACKING_QUERY_KEYS = {
+    "source",
+    "ref",
+    "referrer",
+    "campaign",
+    "gclid",
+    "fbclid",
+    "mc_cid",
+    "mc_eid",
+}
 
 
-def _has_available_value(value):
+def is_listing_value_available(value):
     if pd.isna(value):
         return False
     return str(value).strip().casefold() not in _UNAVAILABLE_VALUES
+
+
+def _has_available_value(value):
+    return is_listing_value_available(value)
 
 
 def _has_stipend_amount(value):
@@ -930,35 +1014,52 @@ def _has_stipend_amount(value):
     return not duration_only or bool(has_currency)
 
 
+def _canonical_application_url_key(value):
+    if not is_listing_value_available(value):
+        return None
+
+    try:
+        parsed_url = urlparse(str(value).strip())
+        hostname = parsed_url.hostname
+        port = parsed_url.port
+    except (TypeError, ValueError):
+        return None
+
+    if parsed_url.scheme.casefold() not in ("http", "https") or not hostname:
+        return None
+
+    query = tuple(sorted(
+        (key.casefold(), item)
+        for key, item in parse_qsl(
+            parsed_url.query,
+            keep_blank_values=True,
+        )
+        if key.casefold() not in _TRACKING_QUERY_KEYS
+        and not key.casefold().startswith("utm_")
+    ))
+    return (
+        "url",
+        hostname.casefold(),
+        port,
+        parsed_url.path.rstrip("/"),
+        query,
+    )
+
+
+def is_valid_application_url(value):
+    return _canonical_application_url_key(value) is not None
+
+
 def filter_internships_by_core_fields(internships):
     if internships.empty:
         return internships.reset_index(drop=True)
 
-    has_stipend_amount = internships["Stipend"].map(_has_stipend_amount)
-    has_apply_url = internships["Apply URL"].map(
-        lambda value: _has_available_value(value)
-        and str(value).strip().casefold().startswith(
-            ("https://", "http://")
-        )
+    has_identity = (
+        internships["Company"].map(is_listing_value_available)
+        & internships["Role"].map(is_listing_value_available)
     )
-    has_valid_work_mode = internships["Work Mode"].isin(
-        ("Remote", "Hybrid", "On-site", "Any")
-    )
-    has_skills = internships["Skills"].map(_has_available_value)
-    has_domain = internships["Domain"].map(_has_available_value) & (
-        internships["Domain"] != "Other"
-    )
-    has_location = internships["Location"].map(_has_available_value)
-
-    complete = (
-        has_stipend_amount
-        & has_apply_url
-        & has_valid_work_mode
-        & has_skills
-        & has_domain
-        & has_location
-    )
-    return internships.loc[complete].reset_index(drop=True)
+    has_valid_link = internships["Apply URL"].map(is_valid_application_url)
+    return internships.loc[has_identity & has_valid_link].reset_index(drop=True)
 
 
 def hide_unavailable_columns(internships):
@@ -988,6 +1089,41 @@ def hide_unavailable_columns(internships):
     return display_data
 
 
+def _parse_utc_timestamp(value):
+    if value is None or value is pd.NaT:
+        return pd.NaT
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return pd.NaT
+        if re.fullmatch(r"\d{8}", value):
+            return pd.to_datetime(
+                value,
+                format="%Y%m%d",
+                utc=True,
+                errors="coerce",
+            )
+        if re.fullmatch(r"\d+(?:\.\d+)?", value):
+            numeric_value = float(value)
+            unit = "ms" if abs(numeric_value) >= 100_000_000_000 else "s"
+            return pd.to_datetime(
+                numeric_value,
+                unit=unit,
+                utc=True,
+                errors="coerce",
+            )
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        unit = "ms" if abs(value) >= 100_000_000_000 else "s"
+        return pd.to_datetime(value, unit=unit, utc=True, errors="coerce")
+
+    return pd.to_datetime(value, utc=True, errors="coerce")
+
+
+def _format_posted_date(value):
+    parsed_date = _parse_utc_timestamp(value)
+    return "" if pd.isna(parsed_date) else parsed_date.isoformat()
+
+
 def filter_recent_internships(internships, now=None):
     if internships.empty:
         return internships.reset_index(drop=True)
@@ -999,7 +1135,7 @@ def filter_recent_internships(internships, now=None):
         reference_time = reference_time.tz_convert("UTC")
 
     posted_dates = pd.to_datetime(
-        internships["Posted Date"],
+        internships["Posted Date"].map(_parse_utc_timestamp),
         utc=True,
         errors="coerce",
     )

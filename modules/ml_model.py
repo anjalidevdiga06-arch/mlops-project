@@ -122,6 +122,10 @@ def train_model():
     return model, accuracy, report
 
 
+def get_training_data_sha256():
+    return hashlib.sha256(Path(DATA_PATH).read_bytes()).hexdigest()
+
+
 # -----------------------------------------
 # PREDICT INTERNSHIP SUITABILITY
 # -----------------------------------------
@@ -153,9 +157,7 @@ def predict_suitability(
         "accuracy": round(float(accuracy) * 100, 2),
         "report": report,
         "model_version": MODEL_VERSION,
-        "training_data_sha256": hashlib.sha256(
-            Path(DATA_PATH).read_bytes()
-        ).hexdigest(),
+        "training_data_sha256": get_training_data_sha256(),
     }
 
 

@@ -1,5 +1,6 @@
 from modules.ml_model import (
     MODEL_VERSION,
+    get_training_data_sha256,
     predict_suitability,
     train_model,
 )
@@ -20,7 +21,7 @@ def test_model_prediction_contains_version_and_valid_probability():
     assert 0 <= result["probability"] <= 100
     assert 0 <= result["accuracy"] <= 100
     assert result["model_version"] == MODEL_VERSION
-    assert len(result["training_data_sha256"]) == 64
+    assert result["training_data_sha256"] == get_training_data_sha256()
     assert result["report"]
 
 

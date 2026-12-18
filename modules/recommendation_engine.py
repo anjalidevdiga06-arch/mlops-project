@@ -22,6 +22,23 @@ SKILL_SYNONYMS = {
     "deep-learning": "deep learning"
 }
 
+_UNSPECIFIED_VALUES = {
+    "",
+    "any",
+    "na",
+    "n/a",
+    "none",
+    "not disclosed",
+    "not provided",
+    "not provided by source",
+    "not specified",
+    "unknown",
+}
+
+
+def _is_unspecified(value):
+    return str(value).strip().lower() in _UNSPECIFIED_VALUES
+
 
 # =========================================================
 # 2. NORMALIZE SKILLS
@@ -118,7 +135,7 @@ def check_eligibility(
 
     # Degree check
 
-    if str(required_degree).strip().lower() == "any":
+    if _is_unspecified(required_degree):
 
         degree_match = True
 
@@ -131,7 +148,7 @@ def check_eligibility(
 
     # Year check
 
-    if str(required_year).strip().lower() == "any":
+    if _is_unspecified(required_year):
 
         year_match = True
 
@@ -263,8 +280,8 @@ def rank_internships(
 
         work_mode_match = (
             100
-            if student_mode == "any"
-            or internship_mode == "any"
+            if _is_unspecified(student_mode)
+            or _is_unspecified(internship_mode)
             or internship_mode == student_mode
             else 0
         )

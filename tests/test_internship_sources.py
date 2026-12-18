@@ -262,6 +262,19 @@ class InternshipSourcesTests(unittest.TestCase):
             [
                 {"Role": "Recent", "Posted Date": "2026-12-10"},
                 {"Role": "At age limit", "Posted Date": "2026-11-18"},
+                {
+                    "Role": "Epoch seconds",
+                    "Posted Date": int(
+                        pd.Timestamp("2026-12-12T00:00:00Z").timestamp()
+                    ),
+                },
+                {
+                    "Role": "Epoch milliseconds",
+                    "Posted Date": int(
+                        pd.Timestamp("2026-12-11T00:00:00Z").timestamp()
+                        * 1000
+                    ),
+                },
                 {"Role": "Stale", "Posted Date": "2025-12-10"},
                 {"Role": "Unknown date", "Posted Date": ""},
                 {"Role": "Future date", "Posted Date": "2026-12-20"},
@@ -273,7 +286,12 @@ class InternshipSourcesTests(unittest.TestCase):
 
         self.assertEqual(
             recent["Role"].tolist(),
-            ["Recent", "At age limit"],
+            [
+                "Recent",
+                "At age limit",
+                "Epoch seconds",
+                "Epoch milliseconds",
+            ],
         )
 
     def test_hides_unavailable_columns_and_fills_missing_cells(self):
@@ -298,7 +316,7 @@ class InternshipSourcesTests(unittest.TestCase):
         )
         self.assertFalse(display_data.isin([""]).any().any())
 
-    def test_core_filter_requires_stipend_and_populated_listing_details(self):
+    def test_core_filter_keeps_missing_optional_fields_but_requires_identity_and_link(self):
         complete = {
             "Company": "Example Co",
             "Role": "Data Analyst Intern",
@@ -314,14 +332,19 @@ class InternshipSourcesTests(unittest.TestCase):
         }
         missing_stipend = {
             **complete,
-            "Role": "No stipend",
+            "Role": "No stipend disclosure",
             "Stipend": "Not disclosed",
             "Monthly Stipend (INR)": None,
         }
-        inferred_skills = {
+        missing_optional_fields = {
             **complete,
-            "Role": "Inferred skills",
-            "Skills Basis": "Inferred from role title",
+            "Role": "Missing optional details",
+            "Skills": "Not stated by source",
+            "Domain": "Other",
+            "Work Mode": "Not specified",
+            "Location": "Not specified",
+            "Stipend": "Not disclosed",
+            "Monthly Stipend (INR)": None,
         }
         source_stipend_without_monthly_inr = {
             **complete,
@@ -329,16 +352,24 @@ class InternshipSourcesTests(unittest.TestCase):
             "Stipend": "$500/week",
             "Monthly Stipend (INR)": None,
         }
-        duration_without_stipend_amount = {
+        missing_company = {
             **complete,
-            "Role": "Duration is not a stipend",
-            "Stipend": "Stipend for 3 months",
-            "Monthly Stipend (INR)": None,
+            "Role": "No company name",
+            "Company": "Not specified",
+        }
+        missing_role = {
+            **complete,
+            "Role": " ",
         }
         missing_apply_url = {
             **complete,
             "Role": "No application URL",
             "Apply URL": "",
+        }
+        malformed_apply_url = {
+            **complete,
+            "Role": "Malformed application URL",
+            "Apply URL": "https://[invalid",
         }
 
         filtered = filter_internships_by_core_fields(
@@ -346,10 +377,12 @@ class InternshipSourcesTests(unittest.TestCase):
                 [
                     complete,
                     missing_stipend,
-                    inferred_skills,
+                    missing_optional_fields,
                     source_stipend_without_monthly_inr,
-                    duration_without_stipend_amount,
+                    missing_company,
+                    missing_role,
                     missing_apply_url,
+                    malformed_apply_url,
                 ],
                 columns=INTERNSHIP_COLUMNS,
             )
@@ -359,11 +392,84 @@ class InternshipSourcesTests(unittest.TestCase):
             filtered["Role"].tolist(),
             [
                 "Data Analyst Intern",
-                "Inferred skills",
+                "No stipend disclosure",
+                "Missing optional details",
                 "Hourly paid internship",
             ],
         )
-        self.assertEqual(filtered.iloc[0]["Work Mode"], "Any")
+        self.assertEqual(
+            filtered.iloc[2]["Stipend"],
+            "Not disclosed",
+        )
+
+    def test_deduplicates_same_application_link_but_keeps_distinct_openings(self):
+        listings = [
+            {
+                "Company": "Example Co",
+                "Role": "Software Intern",
+                "Location": "Remote",
+                "Apply URL": "https://jobs.example/apply/123?source=adzuna",
+                "Source": "Adzuna",
+            },
+            {
+                "Company": "Example Co",
+                "Role": "Software Intern",
+                "Location": "Remote",
+                "Apply URL": "https://jobs.example/apply/123?source=jobicy",
+                "Source": "Jobicy",
+            },
+            {
+                "Company": "Example Co",
+                "Role": "Software Intern",
+                "Location": "Remote",
+                "Apply URL": "https://jobs.example/apply/456",
+                "Source": "Greenhouse",
+            },
+        ]
+
+        combined = combine_internship_sources(listings)
+
+        self.assertEqual(len(combined), 2)
+        self.assertEqual(
+            combined["Apply URL"].tolist(),
+            [
+                "https://jobs.example/apply/123?source=adzuna",
+                "https://jobs.example/apply/456",
+            ],
+        )
+
+    def test_deduplication_preserves_distinct_query_parameter_ids(self):
+        listings = [
+            {
+                "Company": "Example Co",
+                "Role": "Software Intern",
+                "Location": "Remote",
+                "Apply URL": "https://jobs.example/apply?id=101",
+            },
+            {
+                "Company": "Example Co",
+                "Role": "Software Intern",
+                "Location": "Remote",
+                "Apply URL": "https://jobs.example/apply?id=202",
+            },
+        ]
+
+        combined = combine_internship_sources(listings)
+
+        self.assertEqual(len(combined), 2)
+
+    def test_malformed_application_urls_are_rejected_without_raising(self):
+        listings = combine_internship_sources(
+            [{
+                "Company": "Example Co",
+                "Role": "Software Intern",
+                "Apply URL": "https://[invalid",
+            }]
+        )
+
+        filtered = filter_internships_by_core_fields(listings)
+
+        self.assertTrue(filtered.empty)
 
     def test_fetches_current_india_internships_from_greenhouse(self):
         requests_made = []
@@ -415,7 +521,7 @@ class InternshipSourcesTests(unittest.TestCase):
         self.assertEqual(records[0]["Apply URL"], "https://jobicy.com/jobs/123")
         self.assertEqual(records[0]["Skills"], "Python, SQL, Data Analysis")
         self.assertEqual(records[0]["Domain"], "Data Science")
-        self.assertEqual(records[0]["Work Mode"], "Remote")
+        self.assertEqual(records[0]["Work Mode"], "Not specified")
         self.assertEqual(records[0]["Stipend"], "Not disclosed")
         self.assertIsNone(records[0]["Monthly Stipend (INR)"])
         self.assertEqual(errors, [])
@@ -430,10 +536,26 @@ class InternshipSourcesTests(unittest.TestCase):
         })
 
         self.assertEqual(record["Domain"], "Legal & Compliance")
-        self.assertEqual(record["Work Mode"], "Any")
+        self.assertEqual(record["Work Mode"], "Not specified")
         self.assertEqual(record["Experience Level"], "Internship")
         self.assertEqual(record["Stipend"], "Not disclosed")
         self.assertIsNone(record["Monthly Stipend (INR)"])
+
+    def test_keeps_stated_monthly_stipend_when_listing_has_fixed_duration(self):
+        record = adzuna_job_to_record({
+            "title": "Data Analyst Intern",
+            "description": (
+                "Monthly stipend: INR 20,000 per month for 3 months."
+            ),
+        })
+        duration_without_amount = adzuna_job_to_record({
+            "title": "Data Analyst Intern",
+            "description": "Stipend for 3 months.",
+        })
+
+        self.assertEqual(record["Stipend"], "₹20,000/month")
+        self.assertEqual(record["Monthly Stipend (INR)"], 20000)
+        self.assertEqual(duration_without_amount["Stipend"], "Not disclosed")
 
     def test_reads_structured_work_mode_fields(self):
         examples = (
@@ -543,7 +665,7 @@ class InternshipSourcesTests(unittest.TestCase):
                 "company": "Example Co",
                 "skills": ["Python"],
                 "domain": "AI/ML",
-                "work_mode": "Any",
+                "work_mode": "Not specified",
                 "location": "Bengaluru",
             }],
             ["AI/ML"],

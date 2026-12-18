@@ -1,4 +1,8 @@
-from modules.recommendation_engine import calculate_match, rank_internships
+from modules.recommendation_engine import (
+    calculate_match,
+    check_eligibility,
+    rank_internships,
+)
 
 
 def test_calculate_match_normalizes_skill_aliases():
@@ -63,3 +67,19 @@ def test_rank_internships_prioritizes_eligible_matches():
     assert results[0]["match_percentage"] == 100
     assert results[0]["eligible"] is True
     assert results[1]["eligible"] is False
+
+
+def test_unspecified_source_eligibility_fields_do_not_disqualify_listing():
+    result = check_eligibility(
+        "B.Tech",
+        "2027",
+        "Beginner",
+        {
+            "eligible_degree": "Not provided by source",
+            "eligible_year": "Not provided by source",
+        },
+    )
+
+    assert result["eligible"] is True
+    assert result["degree_match"] is True
+    assert result["year_match"] is True
