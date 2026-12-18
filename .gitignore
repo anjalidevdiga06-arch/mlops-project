@@ -1,0 +1,11 @@
+﻿.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+.streamlit/secrets.toml
+app/.streamlit/secrets.toml
+google_auth/
+token.json
+credentials.json
+*.token

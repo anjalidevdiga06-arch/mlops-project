@@ -1,0 +1,17 @@
+{
+  "model_name": "internalign-suitability-logistic-regression",
+  "model_version": "1.0.0",
+  "algorithm": "scikit-learn LogisticRegression",
+  "training_data": "data/ml_training_data.csv",
+  "feature_columns": [
+    "skill_match",
+    "domain_match",
+    "degree_match",
+    "year_match",
+    "experience_match"
+  ],
+  "target_column": "suitable",
+  "test_size": 0.25,
+  "random_state": 42,
+  "max_iter": 1000
+}
