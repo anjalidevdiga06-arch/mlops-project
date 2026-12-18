@@ -1,0 +1,16 @@
+services:
+  app:
+    image: internalign-ai
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8501:8501"
+    environment:
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_KEY: ${SUPABASE_KEY:-}
+      APP_URL: ${APP_URL:-http://localhost:8501}
+      ADZUNA_APP_ID: ${ADZUNA_APP_ID:-}
+      ADZUNA_APP_KEY: ${ADZUNA_APP_KEY:-}
+      OLLAMA_HOST: ${OLLAMA_HOST:-}
+    restart: unless-stopped
