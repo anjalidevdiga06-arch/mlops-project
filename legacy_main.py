@@ -9,7 +9,7 @@
 import streamlit as st
 import pandas as pd
 import plotly.express as px
-import fitz
+import pymupdf
 import re
 import io
 
@@ -670,7 +670,7 @@ def extract_resume_text(uploaded_file):
 
     text = ""
 
-    pdf = fitz.open(
+    pdf = pymupdf.open(
         stream=uploaded_file.read(),
         filetype="pdf"
     )
@@ -947,7 +947,7 @@ if st.session_state.show_welcome:
     col1, col2, col3 = st.columns([2, 1, 2])
 
     with col2:
-        if st.button("Get Started 🚀", use_container_width=True):
+        if st.button("Get Started 🚀", width="stretch"):
             st.session_state.show_welcome = False
             st.rerun()
 
@@ -1078,7 +1078,7 @@ if page == "Dashboard":
 
     st.dataframe(
         internships,
-        use_container_width=True,
+        width="stretch",
         hide_index=True
     )
 
@@ -1374,7 +1374,7 @@ elif page == "Find Internships":
 
         st.dataframe(
             filtered,
-            use_container_width=True,
+            width="stretch",
             hide_index=True
         )
 
@@ -2164,7 +2164,7 @@ elif page == "Application Tracker":
 
         st.dataframe(
             application_df,
-            use_container_width=True,
+            width="stretch",
             hide_index=True
         )
 
@@ -2224,7 +2224,7 @@ elif page == "Analytics":
         font_color="white"
     )
 
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
     st.subheader("Internships by Work Mode")
 
@@ -2249,7 +2249,7 @@ elif page == "Analytics":
         font_color="white"
     )
 
-    st.plotly_chart(fig2, use_container_width=True)
+    st.plotly_chart(fig2, width="stretch")
 
     if st.session_state.applications:
 
@@ -2282,7 +2282,7 @@ elif page == "Analytics":
             font_color="white"
         )
 
-        st.plotly_chart(fig3, use_container_width=True)
+        st.plotly_chart(fig3, width="stretch")
 
 
 # =========================================================

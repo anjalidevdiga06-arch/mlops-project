@@ -10,7 +10,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 import pandas as pd
 import plotly.express as px
-import fitz
+import pymupdf
 import re
 import io
 import random
@@ -180,7 +180,7 @@ if SUPABASE_CONFIGURED and st.session_state.password_recovery_active:
 
         update_password_button = st.form_submit_button(
             "Update Password",
-            use_container_width=True
+            width="stretch"
         )
 
     if update_password_button:
@@ -382,7 +382,7 @@ if not st.session_state.authenticated and not st.session_state.guest_mode:
 
             login_button = st.form_submit_button(
                 "Login",
-                use_container_width=True,
+                width="stretch",
                 disabled=not SUPABASE_CONFIGURED,
             )
 
@@ -448,7 +448,7 @@ if not st.session_state.authenticated and not st.session_state.guest_mode:
 
             reset_button = st.form_submit_button(
                 "Send Password Reset Link",
-                use_container_width=True,
+                width="stretch",
                 disabled=not SUPABASE_CONFIGURED,
             )
 
@@ -493,7 +493,7 @@ if not st.session_state.authenticated and not st.session_state.guest_mode:
 
             resend_button = st.form_submit_button(
                 "Resend Confirmation Email",
-                use_container_width=True,
+                width="stretch",
                 disabled=not SUPABASE_CONFIGURED,
             )
 
@@ -562,7 +562,7 @@ if not st.session_state.authenticated and not st.session_state.guest_mode:
 
             register_button = st.form_submit_button(
                 "Create Account",
-                use_container_width=True,
+                width="stretch",
                 disabled=not SUPABASE_CONFIGURED,
             )
 
@@ -708,7 +708,7 @@ if not st.session_state.authenticated and not st.session_state.guest_mode:
                 )
                 verify_code_button = st.form_submit_button(
                     "Verify Email",
-                    use_container_width=True,
+                    width="stretch",
                     disabled=not SUPABASE_CONFIGURED,
                 )
 
@@ -765,7 +765,7 @@ if not st.session_state.authenticated and not st.session_state.guest_mode:
 
     if st.button(
         "Continue as Guest",
-        use_container_width=True,
+        width="stretch",
     ):
         st.session_state.guest_mode = True
         st.rerun()
@@ -1475,7 +1475,7 @@ def extract_resume_text(uploaded_file):
 
     text = ""
 
-    pdf = fitz.open(
+    pdf = pymupdf.open(
         stream=uploaded_file.getvalue(),
         filetype="pdf"
     )
@@ -1888,7 +1888,7 @@ if st.session_state.show_welcome:
     col1, col2, col3 = st.columns([2, 1, 2])
 
     with col2:
-        if st.button("Get Started 🚀", use_container_width=True):
+        if st.button("Get Started 🚀", width="stretch"):
             st.session_state.show_welcome = False
             st.rerun()
 
@@ -1937,7 +1937,7 @@ if SUPABASE_CONFIGURED and st.session_state.authenticated:
 
     if st.sidebar.button(
         "🚪 Logout",
-        use_container_width=True
+        width="stretch"
     ):
         try:
             st.session_state.supabase_client.auth.sign_out()
@@ -1956,7 +1956,7 @@ else:
     if st.session_state.guest_mode:
         if st.sidebar.button(
             "🔐 Login / Register",
-            use_container_width=True,
+            width="stretch",
         ):
             st.session_state.guest_mode = False
             st.rerun()
@@ -1966,7 +1966,7 @@ else:
         )
         if st.sidebar.button(
             "🔐 Login / Register",
-            use_container_width=True,
+            width="stretch",
         ):
             st.session_state.guest_mode = False
             st.rerun()
@@ -2115,7 +2115,7 @@ if page == "Dashboard":
 
     st.dataframe(
         internship_table_view(internships),
-        use_container_width=True,
+        width="stretch",
         hide_index=True
     )
     st.caption(
@@ -2856,7 +2856,7 @@ elif page == "AI Recommendations":
                     st.link_button(
                         "View listing / apply",
                         apply_url,
-                        use_container_width=True,
+                        width="stretch",
                     )
 
                 st.progress(score / 100)
@@ -3406,7 +3406,7 @@ elif page == "Interview Preparation":
 
     if st.button(
         "✨ Generate AI Quiz",
-        use_container_width=True
+        width="stretch"
     ):
 
         if not topic.strip():
@@ -3660,7 +3660,7 @@ RULES:
 
                 if st.button(
                     "Check Answer",
-                    use_container_width=True
+                    width="stretch"
                 ):
 
                     if selected is None:
@@ -3710,7 +3710,7 @@ RULES:
                 # NEXT QUESTION
                 if st.button(
                     "Next Question ➜",
-                    use_container_width=True
+                    width="stretch"
                 ):
 
                     st.session_state.ai_question_index += 1
@@ -3781,7 +3781,7 @@ RULES:
 
             if st.button(
                 "🔄 Generate Another Quiz",
-                use_container_width=True
+                width="stretch"
             ):
 
                 st.session_state.ai_quiz_questions = []
@@ -3902,7 +3902,7 @@ elif page == "Analytics":
 
     st.plotly_chart(
         fig,
-        use_container_width=True
+        width="stretch"
     )
 
     # =====================================================
@@ -3965,7 +3965,7 @@ elif page == "Analytics":
 
     st.plotly_chart(
         fig2,
-        use_container_width=True
+        width="stretch"
     )
 
     # =====================================================
@@ -4041,7 +4041,7 @@ elif page == "Analytics":
 
         st.plotly_chart(
             fig3,
-            use_container_width=True
+            width="stretch"
         )
 
     else:
