@@ -145,7 +145,9 @@ if SUPABASE_CONFIGURED and recovery_token_hash and recovery_type == "recovery":
     except Exception as e:
 
         st.session_state.password_recovery_active = False
-        st.session_state.password_recovery_error = str(e)
+        st.session_state.password_recovery_error = (
+            authentication_error_message(e, "Password recovery")
+        )
 
         st.query_params.clear()
 
@@ -328,10 +330,10 @@ if not st.session_state.authenticated and not st.session_state.guest_mode:
             )
         else:
             st.warning(
-                "Authentication requires configuration. Set SUPABASE_URL and "
-                "SUPABASE_KEY in environment variables, a local .env file, or "
-                "Streamlit secrets. Login, registration, and password recovery "
-                "are disabled until Supabase is configured."
+                "Supabase authentication is not configured. You can continue "
+                "as a guest. To enable login, registration, and password "
+                "recovery, add SUPABASE_URL and SUPABASE_KEY to Streamlit "
+                "Cloud Secrets or your local .env/environment."
             )
 
     authentication_notice = st.session_state.pop(

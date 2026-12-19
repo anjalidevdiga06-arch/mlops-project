@@ -222,6 +222,14 @@ use the Dockerfile or `docker-compose.yml`.
 Set these values in the app's Streamlit Cloud **Settings → Secrets**. Do not
 put them in GitHub Actions secrets or commit them to the repository.
 
+Enter the values as top-level TOML keys (not under a section):
+
+```toml
+SUPABASE_URL = "https://<your-project>.supabase.co"
+SUPABASE_KEY = "<your-publishable-or-anon-key>"
+APP_URL = "https://<your-app>.streamlit.app"
+```
+
 - `SUPABASE_URL`: the Supabase project URL.
 - `SUPABASE_KEY`: the project's publishable/anon key only; never use the
   `service_role` key.
@@ -236,7 +244,9 @@ In Supabase Authentication URL Configuration, set the Site URL to the
 deployed app URL and add that exact URL to the allowed Redirect URLs. Enable
 the Email provider if using email registration, confirmation, and password
 recovery. Keep Row Level Security enabled and retain the existing per-user
-policies.
+policies. Saving Cloud Secrets triggers the app to restart. The local
+`.streamlit/secrets.toml` file is not deployed with the repository; configure
+Cloud Secrets separately for every Community Cloud app.
 
 ### Automatic deployment and CI gate
 
