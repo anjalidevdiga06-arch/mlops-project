@@ -87,6 +87,7 @@ scripts/                     Optional manual smoke-check scripts
 .env.example                 Safe configuration template
 requirements.txt             Pinned runtime dependencies
 requirements-dev.txt         Runtime plus pinned test dependency
+packages.txt                 Linux runtime package for Community Cloud
 VERSION                      Project release version
 ```
 
@@ -195,6 +196,65 @@ include credentials, a persistent volume, or external services. Supabase,
 Adzuna, and Ollama still need to be configured and reachable when used; local
 session state is not persisted after a container is removed. Docker must be
 installed and running to build or launch this image.
+
+## Streamlit Community Cloud Deployment
+
+The app is prepared for Streamlit Community Cloud using the repository-root
+`main.py` entry point. It launches `app/main.py` while keeping the repository
+root as the working directory. Community Cloud installs the pinned Python
+runtime dependencies from the root `requirements.txt`; the root `packages.txt`
+installs `libgomp1`, the GNU OpenMP runtime used by scikit-learn's compiled
+Linux components. Community Cloud deploys the Python app directly and does not
+use the Dockerfile or `docker-compose.yml`.
+
+### Create the app
+
+1. Sign in at [Streamlit Community Cloud](https://share.streamlit.io/) and
+   choose **Create app**.
+2. Select repository `anjalidevdiga06-arch/mlops-project`, branch `main`, and
+   entry point `main.py`.
+3. In **Advanced settings**, select Python `3.14` to match `.python-version`
+   and CI.
+4. Choose a Streamlit app URL and deploy.
+
+### Configure secrets and Supabase
+
+Set these values in the app's Streamlit Cloud **Settings → Secrets**. Do not
+put them in GitHub Actions secrets or commit them to the repository.
+
+- `SUPABASE_URL`: the Supabase project URL.
+- `SUPABASE_KEY`: the project's publishable/anon key only; never use the
+  `service_role` key.
+- `APP_URL`: the complete deployed Streamlit app URL, such as
+  `https://<your-app>.streamlit.app`.
+- Optional: `ADZUNA_APP_ID` and `ADZUNA_APP_KEY` to enable Adzuna.
+- Optional: `OLLAMA_HOST` only when the interview generator can reach an
+  Ollama service from the hosted app. A service running only on your computer
+  is not reachable from Community Cloud.
+
+In Supabase Authentication URL Configuration, set the Site URL to the
+deployed app URL and add that exact URL to the allowed Redirect URLs. Enable
+the Email provider if using email registration, confirmation, and password
+recovery. Keep Row Level Security enabled and retain the existing per-user
+policies.
+
+### Automatic deployment and CI gate
+
+After the app is connected to `main`, Community Cloud automatically updates
+the app when that branch receives a push. To ensure changes reach `main` only
+after CI passes, configure GitHub branch protection for `main`: require pull
+requests, require both CI checks (`Python tests and whitespace checks` and
+`Docker image and Compose validation`), and disallow direct pushes or
+bypasses. The checks run from `.github/workflows/ci.yml`; no separate
+deployment workflow or GitHub deployment secret is required.
+
+To diagnose a deployment, open the app in your Community Cloud workspace,
+open **Manage app**, and review its **Logs**. The app logs are available to
+users with write access to the connected repository. Check the latest build
+and runtime logs after the first deployment and after dependency changes.
+Without Supabase settings, the app still starts and users can continue as
+guests; cloud authentication and optional integrations require their
+respective settings.
 
 ## Run automated tests
 

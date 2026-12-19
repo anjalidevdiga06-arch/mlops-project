@@ -77,6 +77,30 @@ def test_compose_maps_port_and_passes_optional_configuration():
     assert "restart: unless-stopped" in compose
 
 
+def test_community_cloud_os_dependencies_match_runtime():
+    packages = [
+        line.strip()
+        for line in (PROJECT_ROOT / "packages.txt")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+
+    assert packages == ["libgomp1"]
+
+
+def test_streamlit_cloud_deployment_documentation_is_present():
+    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+
+    assert "Streamlit Community Cloud Deployment" in readme
+    assert "anjalidevdiga06-arch/mlops-project" in readme
+    assert "entry point `main.py`" in readme
+    assert "select Python `3.14`" in readme
+    assert "Settings → Secrets" in readme
+    assert "automatically updates" in readme
+    assert "Manage app" in readme
+
+
 def test_ci_workflow_checks_tests_whitespace_compose_and_image_build():
     workflow = (
         PROJECT_ROOT / ".github" / "workflows" / "ci.yml"

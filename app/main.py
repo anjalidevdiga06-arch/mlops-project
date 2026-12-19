@@ -2014,7 +2014,7 @@ if (
 
     except Exception as e:
 
-        st.error(f"Unable to load profile: {e}")
+        st.error(authentication_error_message(e, "Profile load"))
         st.stop()
 
 
@@ -2354,7 +2354,7 @@ elif page == "My Profile":
 
                 except Exception as e:
 
-                    st.error(f"Unable to save profile: {e}")
+                    st.error(authentication_error_message(e, "Profile save"))
 
 
 
