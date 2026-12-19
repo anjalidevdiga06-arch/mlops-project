@@ -115,4 +115,33 @@ def test_ci_workflow_checks_tests_whitespace_compose_and_image_build():
     assert "git diff --check" in workflow
     assert "docker compose config --quiet" in workflow
     assert "docker build --pull --tag internalign-ai:ci ." in workflow
-    assert "secrets." not in workflow
+    assert "secrets.GITHUB_TOKEN" in workflow
+    assert "secrets.SUPABASE" not in workflow
+
+
+def test_ghcr_publish_job_is_gated_and_uses_minimal_permissions():
+    workflow = (
+        PROJECT_ROOT / ".github" / "workflows" / "ci.yml"
+    ).read_text(encoding="utf-8")
+    publish_job = workflow.split("\n  publish:\n", maxsplit=1)[1]
+
+    assert "if: github.event_name == 'push' && github.ref == 'refs/heads/main'" in publish_job
+    assert "needs: [tests, docker]" in publish_job
+    assert "contents: read" in publish_job
+    assert "packages: write" in publish_job
+    assert "uses: docker/setup-buildx-action@v4" in publish_job
+    assert "uses: docker/login-action@v4" in publish_job
+    assert "uses: docker/metadata-action@v6" in publish_job
+    assert "uses: docker/build-push-action@v7" in publish_job
+    assert "ghcr.io/anjalidevdiga06-arch/mlops-project" in publish_job
+    assert "type=raw,value=latest" in publish_job
+    assert "type=sha,format=short,prefix=" in publish_job
+    assert "push: true" in publish_job
+
+
+def test_readme_documents_published_ghcr_image():
+    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+
+    assert "ghcr.io/anjalidevdiga06-arch/mlops-project:latest" in readme
+    assert "docker pull" in readme
+    assert "docker run --rm -p 8501:8501" in readme

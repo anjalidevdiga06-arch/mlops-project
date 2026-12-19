@@ -179,6 +179,29 @@ Stop:
 docker compose down
 ```
 
+### Pull the image published to GitHub Container Registry
+
+On each push to `main`, after both Python CI and Docker validation pass, GitHub
+Actions publishes the image as `ghcr.io/anjalidevdiga06-arch/mlops-project`
+with `latest` and the short commit SHA tags. The publisher uses the workflow's
+built-in `GITHUB_TOKEN`; pull requests do not publish images.
+
+Pull and run the latest image:
+
+```powershell
+docker pull ghcr.io/anjalidevdiga06-arch/mlops-project:latest
+docker run --rm -p 8501:8501 ghcr.io/anjalidevdiga06-arch/mlops-project:latest
+```
+
+Open [http://localhost:8501](http://localhost:8501). The commit-specific image
+tag is `ghcr.io/anjalidevdiga06-arch/mlops-project:<short-commit-sha>`.
+Published versions are listed under the repository's
+[GitHub Packages](https://github.com/anjalidevdiga06-arch/mlops-project/pkgs/container/mlops-project).
+If an unauthenticated pull is denied, the package is private; an owner can
+change its visibility in the package settings or sign in to GHCR with an
+account that has package read access. The workflow does not change package
+visibility automatically.
+
 To enable Supabase authentication or optional integrations, provide
 `SUPABASE_URL`, `SUPABASE_KEY`, `APP_URL`, `ADZUNA_APP_ID`, `ADZUNA_APP_KEY`,
 and/or `OLLAMA_HOST` through the host environment before starting the
@@ -286,13 +309,16 @@ pull requests targeting `main`, using GitHub-hosted Ubuntu runners. Its Python
 job selects the version from `.python-version`, installs
 `requirements-dev.txt`, runs `python -m pytest -q`, and checks changed commits
 with `git diff --check`. A separate Docker job validates the Compose file with
-`docker compose config --quiet` and builds `internalign-ai:ci`.
+`docker compose config --quiet` and builds `internalign-ai:ci`. On pushes to
+`main`, a third job waits for both checks and publishes the image to GHCR with
+`latest` and short-SHA tags.
 
-The workflow does not publish an image or deploy the application. Neither job
-requires GitHub Secrets: tests use local data/mocks, and the Docker build
-excludes `.env` and Streamlit secrets through `.dockerignore`. Failures in
-tests, whitespace checks, Compose validation, or image building fail the
-corresponding job.
+The workflow does not deploy the application. The publish job uses only the
+built-in `GITHUB_TOKEN` with `contents: read` and `packages: write`; it does
+not require manually configured GitHub secrets. Tests use local data/mocks,
+and the Docker build excludes `.env` and Streamlit secrets through
+`.dockerignore`. Failures in tests, whitespace checks, Compose validation, or
+image building prevent publication.
 
 ## Versioning
 
